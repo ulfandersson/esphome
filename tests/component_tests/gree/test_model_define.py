@@ -26,7 +26,13 @@ def test_yag1fb3_model_emits_its_define(
 
 @pytest.mark.parametrize(
     "define",
-    ["USE_GREE_YAW1F", "USE_GREE_YAA1FB8", "USE_GREE_YAG1FB3", "USE_GREE_IFEEL"],
+    [
+        "USE_GREE_YAW1F",
+        "USE_GREE_YAA1FB8",
+        "USE_GREE_YAG1FB3",
+        "USE_GREE_IFEEL",
+        "USE_GREE_TRANSMIT_DEBOUNCE",
+    ],
 )
 def test_other_models_leave_the_define_out(
     generate_main: Callable[[Path], str],

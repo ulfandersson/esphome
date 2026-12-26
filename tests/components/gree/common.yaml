@@ -47,6 +47,7 @@ climate:
     model: yag1fb3
     sensor: room_temperature
     ifeel: true
+    transmit_debounce: true
     transmitter_id: xmitr
     receiver_id: rcvr
 
