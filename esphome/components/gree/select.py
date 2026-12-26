@@ -12,6 +12,7 @@ CODEOWNERS = ["@orestismers"]
 CONF_GREE_ID = "gree_id"
 CONF_HORIZONTAL_SWING = "horizontal_swing"
 CONF_VERTICAL_SWING = "vertical_swing"
+CONF_QUIET = "quiet"
 
 HORIZONTAL_SWING_OPTIONS = [
     "Off",
@@ -36,9 +37,11 @@ VERTICAL_SWING_OPTIONS = [
     "Swing Middle",
     "Swing Down",
 ]
+QUIET_OPTIONS = ["Off", "Auto", "On"]
 
 VERTICAL_SWING_MODELS = frozenset({"yan", "yac", "yag", "yaw1f", "yaa1fb8", "yag1fb3"})
 HORIZONTAL_SWING_MODELS = frozenset({"yac", "yag", "yaw1f", "yag1fb3"})
+QUIET_MODELS = frozenset({"yag1fb3"})
 
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
@@ -54,9 +57,14 @@ CONFIG_SCHEMA = cv.All(
                 entity_category=ENTITY_CATEGORY_CONFIG,
                 icon="mdi:arrow-up-down",
             ),
+            cv.Optional(CONF_QUIET): select.select_schema(
+                select.ApplySelect,
+                entity_category=ENTITY_CATEGORY_CONFIG,
+                icon="mdi:volume-low",
+            ),
         }
     ),
-    cv.has_at_least_one_key(CONF_HORIZONTAL_SWING, CONF_VERTICAL_SWING),
+    cv.has_at_least_one_key(CONF_HORIZONTAL_SWING, CONF_VERTICAL_SWING, CONF_QUIET),
 )
 
 
@@ -71,6 +79,11 @@ def _validate_model(config: ConfigType) -> None:
         raise cv.Invalid(
             f"Gree model {model} does not support {CONF_HORIZONTAL_SWING} select",
             path=[CONF_HORIZONTAL_SWING],
+        )
+    if CONF_QUIET in config and model not in QUIET_MODELS:
+        raise cv.Invalid(
+            f"Gree model {model} does not support {CONF_QUIET} select",
+            path=[CONF_QUIET],
         )
 
 
@@ -103,4 +116,9 @@ async def to_code(config: ConfigType) -> None:
         CONF_VERTICAL_SWING,
         options=VERTICAL_SWING_OPTIONS,
         apply="set_vertical_swing(index)",
+    )
+    await selects(
+        CONF_QUIET,
+        options=QUIET_OPTIONS,
+        apply="set_quiet_mode(index)",
     )

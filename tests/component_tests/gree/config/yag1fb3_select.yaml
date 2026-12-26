@@ -23,3 +23,5 @@ select:
       name: Horizontal Swing
     vertical_swing:
       name: Vertical Swing
+    quiet:
+      name: Quiet

@@ -124,6 +124,18 @@ static constexpr uint8_t GREE_PRESET_SLEEP_BIT = 0x80;
 // ECO preset bit in byte 7 bit 2 when in COOL mode on YAG1FB3
 static constexpr uint8_t GREE_ECO_BIT = 0x04;
 
+// Quiet mode stored in byte 4 bits 6..7 of the YAG1FB3 second message
+static constexpr uint8_t GREE_QUIET_OFF = 0x00;
+static constexpr uint8_t GREE_QUIET_AUTO = 0x40;
+static constexpr uint8_t GREE_QUIET_ON = 0x80;
+static constexpr uint8_t GREE_QUIET_MASK = 0xC0;
+
+enum GreeQuietMode : uint8_t {
+  GREE_QUIET_MODE_OFF = 0,
+  GREE_QUIET_MODE_AUTO = 1,
+  GREE_QUIET_MODE_ON = 2,
+};
+
 // Model codes
 enum Model : uint8_t {
   GREE_GENERIC,
@@ -182,10 +194,12 @@ class GreeProtocol {
 #endif
 #ifdef USE_GREE_RECEIVER
   /// Read a command. A YAA1FB8/YAG1FB3 capture can also hold the second and third messages; the exact fan speed from
-  /// the second is stored in exact_fan and any YAG1FB3 low target temperature (8..15 C) from the third in low_temp.
+  /// the second is stored in exact_fan, any YAG1FB3 quiet mode in quiet_mode, and any YAG1FB3 low target temperature
+  /// (8..15 C) from the third in low_temp.
   optional<GreeState> decode(remote_base::RemoteReceiveData data,
                              optional<climate::ClimateFanMode> *exact_fan = nullptr,
-                             optional<uint8_t> *low_temp = nullptr) const;
+                             optional<uint8_t> *low_temp = nullptr,
+                             optional<GreeQuietMode> *quiet_mode = nullptr) const;
 #endif
 
   static uint8_t calculate_checksum(const GreeState &state);
@@ -201,8 +215,10 @@ class GreeClimateCodec {
  public:
   static GreeState encode(Model model, const GreeClimateData &data);
 #if defined(USE_GREE_YAA1FB8) || defined(USE_GREE_YAG1FB3)
-  /// The YAA1FB8/YAG1FB3 second message: bytes 0 to 2 of the command, and the fan speed in all five steps.
-  static GreeState encode_yaa1fb8_second(const GreeState &state, climate::ClimateFanMode fan_mode);
+  /// The YAA1FB8/YAG1FB3 second message: bytes 0 to 2 of the command, optional quiet bits in byte 4, and the fan speed
+  /// in all five steps.
+  static GreeState encode_yaa1fb8_second(const GreeState &state, climate::ClimateFanMode fan_mode,
+                                         uint8_t quiet_bits = 0);
 #endif
 #ifdef USE_GREE_YAG1FB3
   /// Byte 2 of the YAG1FB3 third message for targets 8..15 C, or 0 for 16 C and above.
@@ -217,8 +233,9 @@ class GreeClimateCodec {
   /// Decode a frame whose checksum the protocol layer already checked.
   static optional<GreeClimateData> decode(Model model, const GreeState &state);
 #if defined(USE_GREE_YAA1FB8) || defined(USE_GREE_YAG1FB3)
-  /// The fan mode from a YAA1FB8/YAG1FB3 second message, or nothing when it is not one.
-  static optional<climate::ClimateFanMode> decode_yaa1fb8_second(const GreeState &state);
+  /// The fan mode from a YAA1FB8/YAG1FB3 second message (and optional quiet mode), or nothing when it is not one.
+  static optional<climate::ClimateFanMode> decode_yaa1fb8_second(const GreeState &state,
+                                                                 optional<GreeQuietMode> *quiet_mode = nullptr);
 #endif
 #ifdef USE_GREE_YAG1FB3
   /// Validate a YAG1FB3 third message; returns 0 for the normal fixed frame, 8..15 for a low target temperature, or
@@ -267,8 +284,14 @@ class GreeClimate final : public climate_ir::ClimateIR {
 #ifdef USE_GREE_SELECT
   void set_vertical_swing(size_t index);
   void set_horizontal_swing(size_t index);
+#ifdef USE_GREE_YAG1FB3
+  void set_quiet_mode(size_t index);
+#endif
   SUB_SELECT(vertical_swing)
   SUB_SELECT(horizontal_swing)
+#ifdef USE_GREE_YAG1FB3
+  SUB_SELECT(quiet)
+#endif
 #endif
 
  protected:
@@ -293,7 +316,9 @@ class GreeClimate final : public climate_ir::ClimateIR {
 #ifdef USE_GREE_SELECT
   void sync_swing_mode_();
   void publish_swing_selects_();
-
+#ifdef USE_GREE_YAG1FB3
+  void publish_quiet_select_();
+#endif
 #endif
 
 #ifdef USE_GREE_IFEEL
@@ -320,6 +345,7 @@ class GreeClimate final : public climate_ir::ClimateIR {
   uint8_t horizontal_swing_{GREE_HDIR_MANUAL};
 #endif
 #ifdef USE_GREE_YAG1FB3
+  GreeQuietMode quiet_mode_{GREE_QUIET_MODE_OFF};
   bool eco_remembered_{false};
 #endif
 #ifdef USE_GREE_FAHRENHEIT

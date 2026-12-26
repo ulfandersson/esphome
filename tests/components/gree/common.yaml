@@ -106,3 +106,5 @@ select:
       name: "YAG1FB3 Horizontal Swing"
     vertical_swing:
       name: "YAG1FB3 Vertical Swing"
+    quiet:
+      name: "YAG1FB3 Quiet"

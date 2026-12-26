@@ -9,6 +9,7 @@ from esphome import config_validation as cv
 from esphome.components.gree.select import (
     CONF_GREE_ID,
     CONF_HORIZONTAL_SWING,
+    CONF_QUIET,
     CONF_VERTICAL_SWING,
     CONFIG_SCHEMA,
     _validate_model,
@@ -45,6 +46,16 @@ def _validate_with_model(model: str, config: ConfigType) -> None:
             {CONF_HORIZONTAL_SWING: {}},
             "does not support horizontal_swing select",
         ),
+        (
+            "yaa1fb8",
+            {CONF_QUIET: {}},
+            "does not support quiet select",
+        ),
+        (
+            "yan",
+            {CONF_QUIET: {}},
+            "does not support quiet select",
+        ),
     ],
 )
 def test_unsupported_select_is_rejected(
@@ -60,6 +71,7 @@ def test_unsupported_select_is_rejected(
         ("yan", {CONF_VERTICAL_SWING: {}}),
         ("yaa1fb8", {CONF_VERTICAL_SWING: {}}),
         ("yag1fb3", {CONF_VERTICAL_SWING: {}, CONF_HORIZONTAL_SWING: {}}),
+        ("yag1fb3", {CONF_QUIET: {}}),
         ("yac", {CONF_VERTICAL_SWING: {}, CONF_HORIZONTAL_SWING: {}}),
     ],
 )
@@ -75,6 +87,7 @@ def test_select_emits_define(
     assert "USE_GREE_SELECT" in {define.name for define in CORE.defines}
     assert "set_horizontal_swing_select(" in main_cpp
     assert "set_vertical_swing_select(" in main_cpp
+    assert "set_quiet_select(" in main_cpp
     for option in (
         '"Swing Up"',
         '"Swing Middle"',

@@ -72,7 +72,28 @@ static uint8_t yaa1fb8_fan_speed(climate::ClimateFanMode fan_mode) {
 
 static uint8_t yaa1fb8_command_fan(uint8_t speed) { return std::min<uint8_t>(speed, 3) << 4; }
 
+#ifdef USE_GREE_YAG1FB3
+static uint8_t quiet_mode_to_byte(GreeQuietMode mode) {
+  if (mode == GREE_QUIET_MODE_AUTO)
+    return GREE_QUIET_AUTO;
+  if (mode == GREE_QUIET_MODE_ON)
+    return GREE_QUIET_ON;
+  return GREE_QUIET_OFF;
+}
+#endif
+
 #ifdef USE_GREE_RECEIVER
+static optional<GreeQuietMode> byte_to_quiet_mode(uint8_t byte4) {
+  const uint8_t bits = byte4 & GREE_QUIET_MASK;
+  if (bits == GREE_QUIET_OFF)
+    return GREE_QUIET_MODE_OFF;
+  if (bits == GREE_QUIET_AUTO)
+    return GREE_QUIET_MODE_AUTO;
+  if (bits == GREE_QUIET_ON)
+    return GREE_QUIET_MODE_ON;
+  return {};
+}
+
 static climate::ClimateFanMode yaa1fb8_fan_mode(uint8_t speed) {
   return static_cast<climate::ClimateFanMode>(progmem_read_byte(&YAA1FB8_FAN_SPEEDS[speed]));
 }
@@ -318,8 +339,8 @@ void GreeProtocol::encode_ifeel_report(remote_base::RemoteTransmitData *data, ui
 
 #ifdef USE_GREE_RECEIVER
 optional<GreeState> GreeProtocol::decode(remote_base::RemoteReceiveData data,
-                                         optional<climate::ClimateFanMode> *exact_fan,
-                                         optional<uint8_t> *low_temp) const {
+                                         optional<climate::ClimateFanMode> *exact_fan, optional<uint8_t> *low_temp,
+                                         optional<GreeQuietMode> *quiet_mode) const {
   const GreeFrameSpaces spaces = frame_spaces(this->model_);
   GreeState state{};
   if (!read_frame(data, state, spaces) || !GreeProtocol::valid_checksum(state))
@@ -346,7 +367,8 @@ optional<GreeState> GreeProtocol::decode(remote_base::RemoteReceiveData data,
     const bool second_read = data.expect_space(GREE_FOLLOWUP_SPACE) && read_frame(data, second, spaces) &&
                              GreeProtocol::valid_checksum(second) &&
                              std::equal(state.begin(), state.begin() + 3, second.begin());
-    const auto fan_mode = second_read ? GreeClimateCodec::decode_yaa1fb8_second(second) : nullopt;
+    optional<GreeQuietMode> decoded_quiet;
+    const auto fan_mode = second_read ? GreeClimateCodec::decode_yaa1fb8_second(second, &decoded_quiet) : nullopt;
     const bool third_read =
         fan_mode.has_value() && data.expect_space(GREE_FOLLOWUP_SPACE) && read_frame(data, third, spaces);
     bool third_valid = false;
@@ -370,6 +392,8 @@ optional<GreeState> GreeProtocol::decode(remote_base::RemoteReceiveData data,
     }
     if (exact_fan != nullptr)
       *exact_fan = fan_mode;
+    if (quiet_mode != nullptr && decoded_quiet.has_value())
+      *quiet_mode = decoded_quiet;
   }
 #endif
 
@@ -489,12 +513,13 @@ GreeState GreeClimateCodec::encode(Model model, const GreeClimateData &data) {
 }
 
 #if defined(USE_GREE_YAA1FB8) || defined(USE_GREE_YAG1FB3)
-GreeState GreeClimateCodec::encode_yaa1fb8_second(const GreeState &state, climate::ClimateFanMode fan_mode) {
+GreeState GreeClimateCodec::encode_yaa1fb8_second(const GreeState &state, climate::ClimateFanMode fan_mode,
+                                                  uint8_t quiet_bits) {
   GreeState second{state[0],
                    state[1],
                    state[2],
                    static_cast<uint8_t>(GREE_YAA1FB8_SECOND_MARKER | (state[3] & 0x0F)),
-                   0x00,
+                   quiet_bits,
                    0x00,
                    static_cast<uint8_t>(yaa1fb8_fan_speed(fan_mode) << 4)};
   second[GREE_STATE_FRAME_SIZE - 1] = GreeProtocol::calculate_checksum(second);
@@ -518,11 +543,14 @@ optional<GreeClimateData> GreeClimateCodec::decode(Model model, const GreeState 
 }
 
 #if defined(USE_GREE_YAA1FB8) || defined(USE_GREE_YAG1FB3)
-optional<climate::ClimateFanMode> GreeClimateCodec::decode_yaa1fb8_second(const GreeState &state) {
+optional<climate::ClimateFanMode> GreeClimateCodec::decode_yaa1fb8_second(const GreeState &state,
+                                                                          optional<GreeQuietMode> *quiet_mode) {
   const uint8_t speed = high_nibble(state[6]);
   // The fan speed must agree with the capped speed in byte 0, which repeats the command's
   if (!is_yaa1fb8_second(state) || speed >= YAA1FB8_FAN_SPEED_COUNT || (state[0] & 0x30) != yaa1fb8_command_fan(speed))
     return {};
+  if (quiet_mode != nullptr)
+    *quiet_mode = byte_to_quiet_mode(state[4]);
   return yaa1fb8_fan_mode(speed);
 }
 #endif
@@ -800,6 +828,9 @@ void GreeClimate::setup() {
 #endif
 #ifdef USE_GREE_SELECT
   this->publish_swing_selects_();
+#ifdef USE_GREE_YAG1FB3
+  this->publish_quiet_select_();
+#endif
 #endif
 }
 #endif
@@ -930,6 +961,20 @@ void GreeClimate::set_horizontal_swing(size_t index) {
   this->transmit_state();
   this->publish_state();
 }
+
+#ifdef USE_GREE_YAG1FB3
+void GreeClimate::publish_quiet_select_() {
+  PUBLISH_STATE(this->quiet_select_, static_cast<size_t>(this->quiet_mode_));
+}
+
+void GreeClimate::set_quiet_mode(size_t index) {
+  if (index > GREE_QUIET_MODE_ON)
+    return;
+  this->quiet_mode_ = static_cast<GreeQuietMode>(index);
+  this->publish_quiet_select_();
+  this->transmit_state();
+}
+#endif
 #endif  // USE_GREE_SELECT
 
 void GreeClimate::control(const climate::ClimateCall &call) {
@@ -1036,7 +1081,7 @@ void GreeClimate::do_transmit_state_() {
   if (this->model_ == GREE_YAG1FB3) {
     const climate::ClimateFanMode effective_fan =
         (this->mode == climate::CLIMATE_MODE_DRY) ? climate::CLIMATE_FAN_QUIET : climate_data.fan_mode;
-    second = GreeClimateCodec::encode_yaa1fb8_second(state, effective_fan);
+    second = GreeClimateCodec::encode_yaa1fb8_second(state, effective_fan, quiet_mode_to_byte(this->quiet_mode_));
     low_temp_byte = GreeClimateCodec::encode_yag1fb3_low_temp(climate_data.target_temperature);
   }
 #endif
@@ -1076,19 +1121,29 @@ bool GreeClimate::on_receive(remote_base::RemoteReceiveData data) {
   // Filled in when a YAA1FB8/YAG1FB3 capture holds all three messages
   optional<climate::ClimateFanMode> exact_fan;
   optional<uint8_t> low_temp;
-  auto state = GreeProtocol(this->model_).decode(data, &exact_fan, &low_temp);
+  optional<GreeQuietMode> quiet_mode;
+  auto state = GreeProtocol(this->model_).decode(data, &exact_fan, &low_temp, &quiet_mode);
   if (!state.has_value())
     return false;
 
 #if defined(USE_GREE_YAA1FB8) || defined(USE_GREE_YAG1FB3)
   // The second message follows the command 40 ms later with the exact fan speed
   if ((this->model_ == GREE_YAA1FB8 || this->model_ == GREE_YAG1FB3) && is_yaa1fb8_second(*state)) {
-    const auto fan_mode = GreeClimateCodec::decode_yaa1fb8_second(*state);
+    optional<GreeQuietMode> decoded_quiet;
+    const auto fan_mode = GreeClimateCodec::decode_yaa1fb8_second(*state, &decoded_quiet);
     if (!fan_mode.has_value()) {
       ESP_LOGV(TAG, "YAA1FB8/YAG1FB3 second message dropped: fan speed invalid");
       return false;
     }
     this->fan_mode = fan_mode;
+#ifdef USE_GREE_YAG1FB3
+    if (this->model_ == GREE_YAG1FB3 && decoded_quiet.has_value()) {
+      this->quiet_mode_ = *decoded_quiet;
+#ifdef USE_GREE_SELECT
+      this->publish_quiet_select_();
+#endif
+    }
+#endif
 #ifdef USE_GREE_TRANSMIT_DEBOUNCE
     this->cancel_timeout(TRANSMIT_DEBOUNCE_TIMEOUT_ID);
 #endif
@@ -1139,6 +1194,14 @@ bool GreeClimate::on_receive(remote_base::RemoteReceiveData data) {
 #if defined(USE_GREE_YAA1FB8) || defined(USE_GREE_YAG1FB3)
   if (exact_fan.has_value())
     this->fan_mode = exact_fan;
+#endif
+#ifdef USE_GREE_YAG1FB3
+  if (this->model_ == GREE_YAG1FB3 && quiet_mode.has_value()) {
+    this->quiet_mode_ = *quiet_mode;
+#ifdef USE_GREE_SELECT
+    this->publish_quiet_select_();
+#endif
+  }
 #endif
   this->swing_mode = decoded->swing_mode;
 #ifdef USE_GREE_SELECT

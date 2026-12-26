@@ -1584,75 +1584,6 @@ TEST(GreeYAG1FB3, ReceiveSplitAndCombinedCaptures) {
   EXPECT_FALSE(GreeClimateCodec::decode_yag1fb3_third({0x00, 0x00, 0x90, 0xA0, 0x00, 0x00, 0x00, 0xA0}).has_value());
 }
 
-TEST(GreeYAG1FB3, FahrenheitKeepsLowTempEncodingBelowSixteen) {
-  CapturingTransmitter transmitter;
-  GreeClimate device;
-  device.set_transmitter(&transmitter);
-  device.set_model(GREE_YAG1FB3);
-  device.set_use_fahrenheit(true);
-  device.mode = climate::CLIMATE_MODE_HEAT;
-  device.fan_mode = climate::CLIMATE_FAN_AUTO;
-  device.swing_mode = climate::CLIMATE_SWING_OFF;
-
-  // Standard range (>= 16 C): Fahrenheit bit is set in byte 3
-  device.target_temperature = 22.0f;
-  device.make_call().perform();
-  const GreeState std_frame = transmitter.frame(GREE_YAG1FB3);
-  EXPECT_NE(std_frame[3] & GREE_FAHRENHEIT_BIT, 0);
-
-  // Low temp range (10 C): Burst 3 carries 0x30 without Fahrenheit clamping to 16 C
-  device.target_temperature = 10.0f;
-  device.make_call().perform();
-  const GreeState expected_cmd = with_checksum({0x0C, 0x00, 0x20, 0x50, 0x00, 0xC0, 0x00, 0x00});
-  const GreeState expected_second = with_checksum({0x0C, 0x00, 0x20, 0x70, 0x00, 0x00, 0x00, 0x00});
-  EXPECT_EQ(transmitter.last_raw, yag1fb3_capture(expected_cmd, expected_second, 0x30));
-}
-
-TEST(GreeYAG1FB3, EcoPresetClearedOutsideCoolAndRememberedOnReturn) {
-  CapturingTransmitter transmitter;
-  GreeClimate device;
-  device.set_transmitter(&transmitter);
-  device.set_model(GREE_YAG1FB3);
-  device.mode = climate::CLIMATE_MODE_COOL;
-  device.target_temperature = 22.0f;
-  device.fan_mode = climate::CLIMATE_FAN_AUTO;
-  device.swing_mode = climate::CLIMATE_SWING_OFF;
-
-  // Enable ECO in COOL
-  device.make_call().set_preset(climate::CLIMATE_PRESET_ECO).perform();
-  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_ECO);
-
-  // Switch to HEAT: ECO is cleared in state and remembered
-  device.make_call().set_mode(climate::CLIMATE_MODE_HEAT).perform();
-  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_NONE);
-
-  // Switch back to COOL: ECO is restored
-  device.make_call().set_mode(climate::CLIMATE_MODE_COOL).perform();
-  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_ECO);
-
-  // Explicitly clearing ECO in COOL forgets it
-  device.make_call().set_preset(climate::CLIMATE_PRESET_NONE).perform();
-  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_NONE);
-
-  device.make_call().set_mode(climate::CLIMATE_MODE_HEAT).perform();
-  device.make_call().set_mode(climate::CLIMATE_MODE_COOL).perform();
-  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_NONE);
-
-  // RX COOL + NONE clears remembered ECO too
-  GreeClimate rx_device;
-  rx_device.set_model(GREE_YAG1FB3);
-  GreeState eco_cmd = with_checksum({0x09, 0x06, 0x20, 0x50, 0x00, 0xC0, 0x00, 0x00});
-  eco_cmd[7] |= GREE_ECO_BIT;
-  ASSERT_TRUE(receive(rx_device, GREE_YAG1FB3, eco_cmd));
-  EXPECT_EQ(rx_device.preset, climate::CLIMATE_PRESET_ECO);
-  ASSERT_TRUE(receive(rx_device, GREE_YAG1FB3, with_checksum({0x09, 0x06, 0x20, 0x50, 0x00, 0xC0, 0x00, 0x00})));
-  EXPECT_EQ(rx_device.preset, climate::CLIMATE_PRESET_NONE);
-  rx_device.set_transmitter(&transmitter);
-  rx_device.make_call().set_mode(climate::CLIMATE_MODE_HEAT).perform();
-  rx_device.make_call().set_mode(climate::CLIMATE_MODE_COOL).perform();
-  EXPECT_EQ(rx_device.preset, climate::CLIMATE_PRESET_NONE);
-}
-
 TEST(GreeYAA1FB8, IFeelSendsImmediateReportOnRoundedTemperatureChange) {
   sensor::Sensor room_temp;
   CapturingTransmitter transmitter;
@@ -1755,6 +1686,75 @@ TEST(GreeClimateTest, TransmitDebounceDefersTransmitWhenEnabled) {
   const GreeState rx_frame = with_checksum({0x1C, 0x04, 0x20, 0x50, 0x00, 0xC0, 0x00, 0x00});
   ASSERT_TRUE(receive(rx_device, GREE_YAG1FB3, rx_frame));
   EXPECT_FALSE(App.scheduler.cancel_timeout(&rx_device, uint32_t{0}));
+}
+
+TEST(GreeYAG1FB3, FahrenheitKeepsLowTempEncodingBelowSixteen) {
+  CapturingTransmitter transmitter;
+  GreeClimate device;
+  device.set_transmitter(&transmitter);
+  device.set_model(GREE_YAG1FB3);
+  device.set_use_fahrenheit(true);
+  device.mode = climate::CLIMATE_MODE_HEAT;
+  device.fan_mode = climate::CLIMATE_FAN_AUTO;
+  device.swing_mode = climate::CLIMATE_SWING_OFF;
+
+  // Standard range (>= 16 C): Fahrenheit bit is set in byte 3
+  device.target_temperature = 22.0f;
+  device.make_call().perform();
+  const GreeState std_frame = transmitter.frame(GREE_YAG1FB3);
+  EXPECT_NE(std_frame[3] & GREE_FAHRENHEIT_BIT, 0);
+
+  // Low temp range (10 C): Burst 3 carries 0x30 without Fahrenheit clamping to 16 C
+  device.target_temperature = 10.0f;
+  device.make_call().perform();
+  const GreeState expected_cmd = with_checksum({0x0C, 0x00, 0x20, 0x50, 0x00, 0xC0, 0x00, 0x00});
+  const GreeState expected_second = with_checksum({0x0C, 0x00, 0x20, 0x70, 0x00, 0x00, 0x00, 0x00});
+  EXPECT_EQ(transmitter.last_raw, yag1fb3_capture(expected_cmd, expected_second, 0x30));
+}
+
+TEST(GreeYAG1FB3, EcoPresetClearedOutsideCoolAndRememberedOnReturn) {
+  CapturingTransmitter transmitter;
+  GreeClimate device;
+  device.set_transmitter(&transmitter);
+  device.set_model(GREE_YAG1FB3);
+  device.mode = climate::CLIMATE_MODE_COOL;
+  device.target_temperature = 22.0f;
+  device.fan_mode = climate::CLIMATE_FAN_AUTO;
+  device.swing_mode = climate::CLIMATE_SWING_OFF;
+
+  // Enable ECO in COOL
+  device.make_call().set_preset(climate::CLIMATE_PRESET_ECO).perform();
+  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_ECO);
+
+  // Switch to HEAT: ECO is cleared in state and remembered
+  device.make_call().set_mode(climate::CLIMATE_MODE_HEAT).perform();
+  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_NONE);
+
+  // Switch back to COOL: ECO is restored
+  device.make_call().set_mode(climate::CLIMATE_MODE_COOL).perform();
+  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_ECO);
+
+  // Explicitly clearing ECO in COOL forgets it
+  device.make_call().set_preset(climate::CLIMATE_PRESET_NONE).perform();
+  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_NONE);
+
+  device.make_call().set_mode(climate::CLIMATE_MODE_HEAT).perform();
+  device.make_call().set_mode(climate::CLIMATE_MODE_COOL).perform();
+  EXPECT_EQ(device.preset, climate::CLIMATE_PRESET_NONE);
+
+  // RX COOL + NONE clears remembered ECO too
+  GreeClimate rx_device;
+  rx_device.set_model(GREE_YAG1FB3);
+  GreeState eco_cmd = with_checksum({0x09, 0x06, 0x20, 0x50, 0x00, 0xC0, 0x00, 0x00});
+  eco_cmd[7] |= GREE_ECO_BIT;
+  ASSERT_TRUE(receive(rx_device, GREE_YAG1FB3, eco_cmd));
+  EXPECT_EQ(rx_device.preset, climate::CLIMATE_PRESET_ECO);
+  ASSERT_TRUE(receive(rx_device, GREE_YAG1FB3, with_checksum({0x09, 0x06, 0x20, 0x50, 0x00, 0xC0, 0x00, 0x00})));
+  EXPECT_EQ(rx_device.preset, climate::CLIMATE_PRESET_NONE);
+  rx_device.set_transmitter(&transmitter);
+  rx_device.make_call().set_mode(climate::CLIMATE_MODE_HEAT).perform();
+  rx_device.make_call().set_mode(climate::CLIMATE_MODE_COOL).perform();
+  EXPECT_EQ(rx_device.preset, climate::CLIMATE_PRESET_NONE);
 }
 
 class TestSelect final : public select::Select {
@@ -1978,6 +1978,53 @@ TEST(GreeSelect, FixedPositionsSwingSyncAndReceive) {
   EXPECT_EQ(restored_tx.frame(GREE_YAG1FB3)[4], 0x21);
   if (global_preferences != nullptr)
     global_preferences->reset();
+}
+
+TEST(GreeSelect, QuietModeEncodeAndReceive) {
+  TestSelect quiet_select{"Off", "Auto", "On"};
+  CapturingTransmitter transmitter;
+  GreeClimate device;
+  device.set_transmitter(&transmitter);
+  device.set_model(GREE_YAG1FB3);
+  device.set_quiet_select(&quiet_select);
+  device.mode = climate::CLIMATE_MODE_COOL;
+  device.target_temperature = 22.0f;
+  device.fan_mode = climate::CLIMATE_FAN_LOW;
+  device.setup();
+  EXPECT_EQ(quiet_select.active_index(), 0U);
+
+  // Split-capture RX Burst 2 with Quiet Auto (0x40) updates select
+  const GreeState rx_auto = with_checksum({0x29, 0x06, 0x20, 0x70, 0x40, 0x00, 0x20, 0x00});
+  ASSERT_TRUE(receive(device, GREE_YAG1FB3, rx_auto));
+  EXPECT_EQ(quiet_select.active_index(), 1U);
+
+  // Combined-capture RX with Quiet On (0x80) updates select
+  const GreeState cmd = with_checksum({0x29, 0x06, 0x20, 0x50, 0x00, 0xC0, 0x00, 0x00});
+  const GreeState second_on = with_checksum({0x29, 0x06, 0x20, 0x70, 0x80, 0x00, 0x20, 0x00});
+  ASSERT_TRUE(receive_raw(device, yag1fb3_capture(cmd, second_on)));
+  EXPECT_EQ(quiet_select.active_index(), 2U);
+
+  // Reserved quiet bits (0xC0) leave the current quiet mode untouched
+  const GreeState rx_reserved = with_checksum({0x29, 0x06, 0x20, 0x70, 0xC0, 0x00, 0x20, 0x00});
+  ASSERT_TRUE(receive(device, GREE_YAG1FB3, rx_reserved));
+  EXPECT_EQ(quiet_select.active_index(), 2U);
+
+  // Encode Off/Auto/On in Burst 2 byte 4 and verify checksum
+  struct QuietVector {
+    size_t index;
+    uint8_t byte4;
+  };
+  static constexpr QuietVector VECTORS[] = {
+      {0, GREE_QUIET_OFF},
+      {1, GREE_QUIET_AUTO},
+      {2, GREE_QUIET_ON},
+  };
+  for (const auto &vector : VECTORS) {
+    device.set_quiet_mode(vector.index);
+    EXPECT_EQ(quiet_select.active_index(), vector.index);
+    const GreeState expected_second = with_checksum({0x29, 0x06, 0x20, 0x70, vector.byte4, 0x00, 0x20, 0x00});
+    EXPECT_EQ(transmitter.last_raw, yag1fb3_capture(cmd, expected_second));
+  }
 }
 
 }  // namespace esphome::gree::testing
