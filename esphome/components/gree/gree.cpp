@@ -34,6 +34,15 @@ static constexpr uint32_t TRANSMIT_DEBOUNCE_MS = 100;
 #endif
 
 static constexpr uint8_t GREE_SWING_AUTO_MASK = 0x40;
+
+static constexpr bool is_vertical_swing_mode(uint8_t position) {
+  return position == GREE_VDIR_SWING || position == GREE_VDIR_SWING_DOWN || position == GREE_VDIR_SWING_MIDDLE ||
+         position == GREE_VDIR_SWING_UP;
+}
+
+static constexpr bool is_horizontal_swing_mode(uint8_t position) {
+  return position == GREE_HDIR_SWING || position == GREE_HDIR_SWING_OUTWARD;
+}
 #if defined(USE_GREE_YAW1F) || defined(USE_GREE_YAA1FB8) || defined(USE_GREE_YAG1FB3)
 // The fixed message YAW1F sends second and YAA1FB8/YAG1FB3 third: 00 00 00 A0 | 00 00 00 A0.
 static constexpr uint8_t GREE_FIXED_FOLLOWUP_BYTE = 0xA0;
@@ -206,11 +215,14 @@ static bool is_valid_timer(const GreeState &state) {
 }
 
 static bool is_valid_vertical_swing(bool automatic, uint8_t position) {
-  if (automatic) {
-    return position == GREE_VDIR_SWING || position == GREE_VDIR_SWING_DOWN || position == GREE_VDIR_SWING_MIDDLE ||
-           position == GREE_VDIR_SWING_UP;
-  }
+  if (automatic)
+    return is_vertical_swing_mode(position);
   return position == GREE_VDIR_MANUAL || (position >= GREE_VDIR_UP && position <= GREE_VDIR_DOWN);
+}
+
+static constexpr bool is_valid_horizontal_fixed(uint8_t position) {
+  return position == GREE_HDIR_MANUAL || (position >= GREE_HDIR_LEFT && position <= GREE_HDIR_RIGHT) ||
+         position == GREE_HDIR_LEFT_RIGHT;
 }
 
 static bool is_valid_swing(Model model, const GreeState &state) {
@@ -388,8 +400,17 @@ bool GreeProtocol::valid_checksum(const GreeState &state) {
 
 GreeState GreeClimateCodec::encode(Model model, const GreeClimateData &data) {
   GreeState state{0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00};
-  const uint8_t vertical_swing = GreeClimateCodec::encode_vertical_swing(data.swing_mode);
-  const uint8_t horizontal_swing = GreeClimateCodec::encode_horizontal_swing(data.swing_mode);
+  const bool want_vertical_swing =
+      data.swing_mode == climate::CLIMATE_SWING_VERTICAL || data.swing_mode == climate::CLIMATE_SWING_BOTH;
+  const bool want_horizontal_swing =
+      data.swing_mode == climate::CLIMATE_SWING_HORIZONTAL || data.swing_mode == climate::CLIMATE_SWING_BOTH;
+  const uint8_t vertical_swing =
+      want_vertical_swing ? (is_vertical_swing_mode(data.vertical_swing) ? data.vertical_swing : GREE_VDIR_SWING)
+                          : data.vertical_swing;
+  const uint8_t horizontal_swing =
+      want_horizontal_swing
+          ? (is_horizontal_swing_mode(data.horizontal_swing) ? data.horizontal_swing : GREE_HDIR_SWING)
+          : data.horizontal_swing;
 
   const climate::ClimateFanMode effective_fan =
       (model == GREE_YAG1FB3 && data.mode == climate::CLIMATE_MODE_DRY) ? climate::CLIMATE_FAN_QUIET : data.fan_mode;
@@ -419,7 +440,7 @@ GreeState GreeClimateCodec::encode(Model model, const GreeClimateData &data) {
   if (model == GREE_YAG || model == GREE_YAW1F) {
     state[2] |= 0x60;
     state[5] = model == GREE_YAW1F ? 0x80 : 0x40;
-    if (vertical_swing == GREE_VDIR_SWING || horizontal_swing == GREE_HDIR_SWING)
+    if (is_vertical_swing_mode(vertical_swing) || is_horizontal_swing_mode(horizontal_swing))
       state[0] |= GREE_SWING_AUTO_MASK;
   }
 
@@ -429,14 +450,14 @@ GreeState GreeClimateCodec::encode(Model model, const GreeClimateData &data) {
 
   if (model == GREE_YAA || model == GREE_YAC || model == GREE_YAC1FB9) {
     state[6] = 0x20;
-    if (vertical_swing == GREE_VDIR_SWING)
+    if (is_vertical_swing_mode(vertical_swing))
       state[0] |= GREE_SWING_AUTO_MASK;
   }
 
 #ifdef USE_GREE_YAA1FB8
   if (model == GREE_YAA1FB8) {
     state[5] = GREE_YAA1FB8_BYTE5 | (data.ifeel ? GREE_IFEEL_BIT : 0);
-    if (vertical_swing == GREE_VDIR_SWING)
+    if (is_vertical_swing_mode(vertical_swing))
       state[0] |= GREE_SWING_AUTO_MASK;
   }
 #endif
@@ -445,7 +466,7 @@ GreeState GreeClimateCodec::encode(Model model, const GreeClimateData &data) {
   if (model == GREE_YAG1FB3) {
     state[4] = vertical_swing | (horizontal_swing << 4);
     state[5] = GREE_YAA1FB8_BYTE5 | (data.ifeel ? GREE_IFEEL_BIT : 0);
-    if (vertical_swing == GREE_VDIR_SWING || horizontal_swing == GREE_HDIR_SWING)
+    if (is_vertical_swing_mode(vertical_swing) || is_horizontal_swing_mode(horizontal_swing))
       state[0] |= GREE_SWING_AUTO_MASK;
   }
 #endif
@@ -558,26 +579,6 @@ uint8_t GreeClimateCodec::encode_fan_mode(Model model, climate::ClimateFanMode f
   return GREE_FAN_AUTO;
 }
 
-uint8_t GreeClimateCodec::encode_horizontal_swing(climate::ClimateSwingMode swing_mode) {
-  switch (swing_mode) {
-    case climate::CLIMATE_SWING_HORIZONTAL:
-    case climate::CLIMATE_SWING_BOTH:
-      return GREE_HDIR_SWING;
-    default:
-      return GREE_HDIR_MANUAL;
-  }
-}
-
-uint8_t GreeClimateCodec::encode_vertical_swing(climate::ClimateSwingMode swing_mode) {
-  switch (swing_mode) {
-    case climate::CLIMATE_SWING_VERTICAL:
-    case climate::CLIMATE_SWING_BOTH:
-      return GREE_VDIR_SWING;
-    default:
-      return GREE_VDIR_MANUAL;
-  }
-}
-
 #ifdef USE_GREE_RECEIVER
 optional<GreeClimateData> GreeClimateCodec::decode_legacy(Model model, const GreeState &state) {
   if (is_auxiliary_frame(model, state))
@@ -594,8 +595,8 @@ optional<GreeClimateData> GreeClimateCodec::decode_legacy(Model model, const Gre
   if (mode > GREE_MODE_HEAT || temperature > GREE_TEMP_MAX - GREE_TEMP_MIN)
     return {};
 
-  const uint8_t vertical = state[4] & 0x0F;
-  const uint8_t horizontal = (state[4] >> 4) & 0x07;
+  const uint8_t vertical = low_nibble(state[4]);
+  const uint8_t horizontal = high_nibble(state[4]);
   bool swing_vertical = false;
   bool swing_horizontal = false;
 
@@ -605,8 +606,8 @@ optional<GreeClimateData> GreeClimateCodec::decode_legacy(Model model, const Gre
     case GREE_YAC:
     case GREE_YAG1FB3:
       // On YAC1FB bit 6 does not reliably identify vertical swing; use vane fields for both axes.
-      swing_vertical = is_valid_vertical_swing(true, vertical);
-      swing_horizontal = horizontal == GREE_HDIR_SWING;
+      swing_vertical = is_vertical_swing_mode(vertical);
+      swing_horizontal = is_horizontal_swing_mode(horizontal);
       break;
     case GREE_GENERIC:
     case GREE_YAN:
@@ -615,7 +616,7 @@ optional<GreeClimateData> GreeClimateCodec::decode_legacy(Model model, const Gre
     default:
       // ESPHome's YAN transmitter stores automatic vertical swing in byte 4, while YAA/YAC1FB9 use bit 6.
       // Accept either representation so branded remotes using the standard GREE layout are handled as well.
-      swing_vertical = (state[0] & GREE_SWING_AUTO_MASK) || is_valid_vertical_swing(true, vertical);
+      swing_vertical = (state[0] & GREE_SWING_AUTO_MASK) || is_vertical_swing_mode(vertical);
       break;
   }
 
@@ -629,6 +630,12 @@ optional<GreeClimateData> GreeClimateCodec::decode_legacy(Model model, const Gre
       .feature_bits = static_cast<uint8_t>(state[2] & supported_feature_mask(model)),
       .fahrenheit = static_cast<bool>(state[3] & GREE_FAHRENHEIT_BIT),
       .half_degree = static_cast<bool>(state[3] & GREE_TEMP_HALF_DEGREE_BIT),
+      .vertical_swing =
+          is_vertical_swing_mode(vertical)
+              ? vertical
+              : (swing_vertical ? GREE_VDIR_SWING : (vertical <= GREE_VDIR_DOWN ? vertical : GREE_VDIR_MANUAL)),
+      .horizontal_swing =
+          swing_horizontal ? horizontal : (is_valid_horizontal_fixed(horizontal) ? horizontal : GREE_HDIR_MANUAL),
   };
 
   if (swing_vertical && swing_horizontal) {
@@ -751,9 +758,19 @@ bool GreeClimate::get_feature_state(GreeFeature feature) const {
   return this->feature_bits_ & gree_feature_bit(feature);
 }
 
-#if defined(USE_GREE_FEATURE_SWITCH) || defined(USE_GREE_IFEEL)
+#if defined(USE_GREE_FEATURE_SWITCH) || defined(USE_GREE_IFEEL) || defined(USE_GREE_SELECT)
 void GreeClimate::setup() {
   climate_ir::ClimateIR::setup();
+#ifdef USE_GREE_SELECT
+  if (this->vertical_swing_ == GREE_VDIR_MANUAL &&
+      (this->swing_mode == climate::CLIMATE_SWING_VERTICAL || this->swing_mode == climate::CLIMATE_SWING_BOTH)) {
+    this->vertical_swing_ = GREE_VDIR_SWING;
+  }
+  if (this->horizontal_swing_ == GREE_HDIR_MANUAL &&
+      (this->swing_mode == climate::CLIMATE_SWING_HORIZONTAL || this->swing_mode == climate::CLIMATE_SWING_BOTH)) {
+    this->horizontal_swing_ = GREE_HDIR_SWING;
+  }
+#endif
 #ifdef USE_GREE_IFEEL
   if (this->ifeel_interval_s_ != 0) {
     this->set_interval(this->ifeel_interval_s_ * 1000U, [this]() { this->transmit_ifeel_report_(true); });
@@ -780,6 +797,9 @@ void GreeClimate::setup() {
   }
   if (restored)
     this->transmit_state();
+#endif
+#ifdef USE_GREE_SELECT
+  this->publish_swing_selects_();
 #endif
 }
 #endif
@@ -851,6 +871,67 @@ void GreeClimate::publish_feature_states_() {
 #endif
 #endif  // USE_GREE_FEATURE_SWITCH
 
+#ifdef USE_GREE_SELECT
+static constexpr uint8_t VERTICAL_SWING_VALUES[] PROGMEM = {
+    GREE_VDIR_MANUAL, GREE_VDIR_SWING, GREE_VDIR_UP,       GREE_VDIR_MUP,          GREE_VDIR_MIDDLE,
+    GREE_VDIR_MDOWN,  GREE_VDIR_DOWN,  GREE_VDIR_SWING_UP, GREE_VDIR_SWING_MIDDLE, GREE_VDIR_SWING_DOWN,
+};
+static constexpr uint8_t HORIZONTAL_SWING_VALUES[] PROGMEM = {
+    GREE_HDIR_MANUAL, GREE_HDIR_SWING, GREE_HDIR_LEFT,       GREE_HDIR_MLEFT,         GREE_HDIR_MIDDLE,
+    GREE_HDIR_MRIGHT, GREE_HDIR_RIGHT, GREE_HDIR_LEFT_RIGHT, GREE_HDIR_SWING_OUTWARD,
+};
+
+static size_t swing_value_to_index(const uint8_t *table, size_t count, uint8_t value) {
+  for (size_t i = 0; i < count; i++) {
+    if (progmem_read_byte(&table[i]) == value)
+      return i;
+  }
+  return 0;
+}
+
+void GreeClimate::sync_swing_mode_() {
+  const bool vertical_auto = is_vertical_swing_mode(this->vertical_swing_);
+  const bool horizontal_auto = is_horizontal_swing_mode(this->horizontal_swing_);
+  if (vertical_auto && horizontal_auto) {
+    this->swing_mode = climate::CLIMATE_SWING_BOTH;
+  } else if (vertical_auto) {
+    this->swing_mode = climate::CLIMATE_SWING_VERTICAL;
+  } else if (horizontal_auto) {
+    this->swing_mode = climate::CLIMATE_SWING_HORIZONTAL;
+  } else {
+    this->swing_mode = climate::CLIMATE_SWING_OFF;
+  }
+}
+
+void GreeClimate::publish_swing_selects_() {
+  PUBLISH_STATE(this->vertical_swing_select_,
+                swing_value_to_index(VERTICAL_SWING_VALUES, sizeof(VERTICAL_SWING_VALUES), this->vertical_swing_));
+  PUBLISH_STATE(
+      this->horizontal_swing_select_,
+      swing_value_to_index(HORIZONTAL_SWING_VALUES, sizeof(HORIZONTAL_SWING_VALUES), this->horizontal_swing_));
+}
+
+void GreeClimate::set_vertical_swing(size_t index) {
+  if (index >= sizeof(VERTICAL_SWING_VALUES))
+    return;
+  this->vertical_swing_ = progmem_read_byte(&VERTICAL_SWING_VALUES[index]);
+  this->sync_swing_mode_();
+  this->publish_swing_selects_();
+  this->transmit_state();
+  this->publish_state();
+}
+
+void GreeClimate::set_horizontal_swing(size_t index) {
+  if (index >= sizeof(HORIZONTAL_SWING_VALUES))
+    return;
+  this->horizontal_swing_ = progmem_read_byte(&HORIZONTAL_SWING_VALUES[index]);
+  this->sync_swing_mode_();
+  this->publish_swing_selects_();
+  this->transmit_state();
+  this->publish_state();
+}
+#endif  // USE_GREE_SELECT
+
 void GreeClimate::control(const climate::ClimateCall &call) {
   // An explicit fan selection exits YB1FA Turbo. Disabling Turbo itself leaves the effective HIGH fan selected.
   const bool clear_turbo =
@@ -861,6 +942,25 @@ void GreeClimate::control(const climate::ClimateCall &call) {
     this->publish_feature_state_(GREE_FEATURE_TURBO);
 #endif
   }
+#ifdef USE_GREE_SELECT
+  if (const auto swing_mode = call.get_swing_mode(); swing_mode.has_value()) {
+    const bool v_auto = *swing_mode == climate::CLIMATE_SWING_VERTICAL || *swing_mode == climate::CLIMATE_SWING_BOTH;
+    const bool h_auto = *swing_mode == climate::CLIMATE_SWING_HORIZONTAL || *swing_mode == climate::CLIMATE_SWING_BOTH;
+    if (v_auto) {
+      if (!is_vertical_swing_mode(this->vertical_swing_))
+        this->vertical_swing_ = GREE_VDIR_SWING;
+    } else if (is_vertical_swing_mode(this->vertical_swing_)) {
+      this->vertical_swing_ = GREE_VDIR_MANUAL;
+    }
+    if (h_auto) {
+      if (!is_horizontal_swing_mode(this->horizontal_swing_))
+        this->horizontal_swing_ = GREE_HDIR_SWING;
+    } else if (is_horizontal_swing_mode(this->horizontal_swing_)) {
+      this->horizontal_swing_ = GREE_HDIR_MANUAL;
+    }
+    this->publish_swing_selects_();
+  }
+#endif
 #ifdef USE_GREE_YAG1FB3
   if (this->model_ == GREE_YAG1FB3) {
     const auto target_mode = call.get_mode().value_or(this->mode);
@@ -907,6 +1007,10 @@ void GreeClimate::do_transmit_state_() {
       .swing_mode = this->swing_mode,
       .preset = this->preset.value_or(climate::CLIMATE_PRESET_NONE),
       .feature_bits = this->feature_bits_,
+#ifdef USE_GREE_SELECT
+      .vertical_swing = this->vertical_swing_,
+      .horizontal_swing = this->horizontal_swing_,
+#endif
   };
 #ifdef USE_GREE_FAHRENHEIT
   if (this->use_fahrenheit_ && climate_data.target_temperature >= GREE_TEMP_MIN) {
@@ -1037,6 +1141,11 @@ bool GreeClimate::on_receive(remote_base::RemoteReceiveData data) {
     this->fan_mode = exact_fan;
 #endif
   this->swing_mode = decoded->swing_mode;
+#ifdef USE_GREE_SELECT
+  this->vertical_swing_ = decoded->vertical_swing;
+  this->horizontal_swing_ = decoded->horizontal_swing;
+  this->publish_swing_selects_();
+#endif
   this->preset = decoded->preset;
 #ifdef USE_GREE_YAG1FB3
   if (this->model_ == GREE_YAG1FB3 && decoded->mode == climate::CLIMATE_MODE_COOL)
