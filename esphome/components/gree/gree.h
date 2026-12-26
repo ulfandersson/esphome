@@ -274,7 +274,7 @@ class GreeClimate final : public climate_ir::ClimateIR {
 #endif
 
 #ifdef USE_GREE_IFEEL
-  void transmit_ifeel_report_();
+  void transmit_ifeel_report_(bool force = true);
 #endif
 
 #ifdef USE_GREE_IFEEL
@@ -283,6 +283,9 @@ class GreeClimate final : public climate_ir::ClimateIR {
 #endif
   Model model_{};
   uint8_t feature_bits_{0};
+#ifdef USE_GREE_IFEEL
+  uint8_t last_ifeel_temp_{0};
+#endif
 #ifdef USE_GREE_YAG1FB3
   bool eco_remembered_{false};
 #endif
