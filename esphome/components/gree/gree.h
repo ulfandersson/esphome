@@ -107,6 +107,7 @@ class GreeClimate final : public climate_ir::ClimateIR {
 
   void set_model(Model model);
   void set_mode_bit(uint8_t bit_mask, bool enabled);
+  uint8_t get_mode_bits();
 
   void set_vertical_swing(uint8_t vertical_swing);
   void set_horizontal_swing(uint8_t horizontal_swing);
