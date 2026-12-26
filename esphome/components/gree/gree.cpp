@@ -36,20 +36,19 @@ void GreeClimate::transmit_state() {
   remote_state[0] = this->fan_speed_() | this->operation_mode_();
   remote_state[1] = this->temperature_();
 
-  if (model == GREE_YAN) {
-    remote_state[3] = 0x50;  // bits 4..7 always 0101
-    remote_state[4] = this->vertical_swing_();
-  }
-
   if (model == GREE_YX1FF || model == GREE_YAG) {
     remote_state[2] = 0x60;
-    remote_state[3] = 0x50;
+  }
+
+  if (model != GREE_GENERIC) {
+    remote_state[3] = 0x50;  // bits 4..7 always 0101
+  }
+
+  if (model == GREE_YAN || model == GREE_YX1FF || model == GREE_YAG) {
     remote_state[4] = this->vertical_swing_();
   }
 
   if (model == GREE_YAG) {
-    remote_state[5] = 0x40;
-
     if (this->vertical_swing_() == GREE_VDIR_SWING || this->horizontal_swing_() == GREE_HDIR_SWING) {
       remote_state[0] |= (1 << 6);
     }
@@ -59,8 +58,11 @@ void GreeClimate::transmit_state() {
     remote_state[4] |= (this->horizontal_swing_() << 4);
   }
 
+  if (model == GREE_YAG) {
+    remote_state[5] = 0x40;
+  }
+
   if (model == GREE_YAA || model == GREE_YAC || model == GREE_YAC1FB9) {
-    remote_state[3] = 0x50;  // bits 4..7 always 0101
     remote_state[6] = 0x20;  // YAA1FB, FAA1FB1, YB1F2 bits 4..7 always 0010
 
     if (this->vertical_swing_() == GREE_VDIR_SWING) {
@@ -90,16 +92,22 @@ void GreeClimate::transmit_state() {
   if (model == GREE_YAN || model == GREE_YX1FF) {
     remote_state[7] = ((remote_state[0] << 4) + (remote_state[1] << 4) + 0xC0);
   } else {
-    remote_state[7] =
-        ((((remote_state[0] & 0x0F) + (remote_state[1] & 0x0F) + (remote_state[2] & 0x0F) + (remote_state[3] & 0x0F) +
-           ((remote_state[4] & 0xF0) >> 4) + ((remote_state[5] & 0xF0) >> 4) + ((remote_state[6] & 0xF0) >> 4) + 0x0A) &
-          0x0F)
-         << 4);
+    remote_state[7] = this->calculate_checksum_(remote_state);
   }
 
   auto transmit = this->transmitter_->transmit();
   auto *data = transmit.get_data();
   data->set_carrier_frequency(GREE_IR_FREQUENCY);
+
+  this->encodeData_(data, remote_state);
+
+  data->space(0);
+
+  transmit.perform();
+}
+
+void GreeClimate::encodeData_(remote_base::RemoteTransmitData *data, uint8_t *remote_state) {
+  const Model model = this->model_;
 
   data->mark(GREE_HEADER_MARK);
   if (model == GREE_YAC1FB9) {
@@ -139,9 +147,6 @@ void GreeClimate::transmit_state() {
   }
 
   data->mark(GREE_BIT_MARK);
-  data->space(0);
-
-  transmit.perform();
 }
 
 uint8_t GreeClimate::operation_mode_() {
@@ -221,6 +226,13 @@ uint8_t GreeClimate::vertical_swing_() {
     default:
       return GREE_VDIR_MANUAL;
   }
+}
+
+uint8_t GreeClimate::calculate_checksum_(const uint8_t *remote_state) const {
+  uint8_t sum = (remote_state[0] & 0x0F) + (remote_state[1] & 0x0F) + (remote_state[2] & 0x0F) +
+                (remote_state[3] & 0x0F) + ((remote_state[4] & 0xF0) >> 4) + ((remote_state[5] & 0xF0) >> 4) +
+                ((remote_state[6] & 0xF0) >> 4) + 0x0A;
+  return (sum & 0x0F) << 4;
 }
 
 uint8_t GreeClimate::temperature_() {

@@ -101,6 +101,10 @@ class GreeClimate final : public climate_ir::ClimateIR {
   // Transmit via IR the state of this climate controller.
   void transmit_state() override;
 
+  uint8_t calculate_checksum_(const uint8_t *remote_state) const;
+
+  void encodeData_(remote_base::RemoteTransmitData *data, uint8_t *remote_state);
+
   uint8_t operation_mode_();
   uint8_t fan_speed_();
   uint8_t horizontal_swing_();
