@@ -45,17 +45,17 @@ void GreeClimate::transmit_state() {
   }
 
   if (model == GREE_YAN || model == GREE_YX1FF || model == GREE_YAG) {
-    remote_state[4] = this->vertical_swing_();
+    remote_state[4] = this->get_vertical_swing();
   }
 
   if (model == GREE_YAG) {
-    if (this->vertical_swing_() == GREE_VDIR_SWING || this->horizontal_swing_() == GREE_HDIR_SWING) {
+    if (this->get_vertical_swing() == GREE_VDIR_SWING || this->get_horizontal_swing() == GREE_HDIR_SWING) {
       remote_state[0] |= (1 << 6);
     }
   }
 
   if (model == GREE_YAC || model == GREE_YAG) {
-    remote_state[4] |= (this->horizontal_swing_() << 4);
+    remote_state[4] |= (this->get_horizontal_swing() << 4);
   }
 
   if (model == GREE_YAG) {
@@ -65,10 +65,10 @@ void GreeClimate::transmit_state() {
   if (model == GREE_YAA || model == GREE_YAC || model == GREE_YAC1FB9) {
     remote_state[6] = 0x20;  // YAA1FB, FAA1FB1, YB1F2 bits 4..7 always 0010
 
-    if (this->vertical_swing_() == GREE_VDIR_SWING) {
+    if (this->get_vertical_swing() == GREE_VDIR_SWING) {
       remote_state[0] |= (1 << 6);  // Enable swing by setting bit 6
-    } else if (this->vertical_swing_() != GREE_VDIR_AUTO) {
-      remote_state[5] = this->vertical_swing_();
+    } else if (this->get_vertical_swing() != GREE_VDIR_AUTO) {
+      remote_state[5] = this->get_vertical_swing();
     }
   }
 
@@ -208,23 +208,51 @@ uint8_t GreeClimate::fan_speed_() {
   }
 }
 
-uint8_t GreeClimate::horizontal_swing_() {
+void GreeClimate::set_horizontal_swing(uint8_t horizontal_swing) {
+  this->gree_horizontal_swing_ = horizontal_swing;
+  this->sync_swing_mode();
+  this->transmit_state();
+}
+
+void GreeClimate::set_vertical_swing(uint8_t vertical_swing) {
+  this->gree_vertical_swing_ = vertical_swing;
+  this->sync_swing_mode();
+  this->transmit_state();
+}
+
+void GreeClimate::sync_swing_mode() {
+  bool horizontal_auto = this->gree_horizontal_swing_ == 1;
+  bool vertical_auto = this->gree_vertical_swing_ == 1;
+
+  if (horizontal_auto && vertical_auto) {
+    this->swing_mode = climate::CLIMATE_SWING_BOTH;
+  } else if (horizontal_auto) {
+    this->swing_mode = climate::CLIMATE_SWING_HORIZONTAL;
+  } else if (vertical_auto) {
+    this->swing_mode = climate::CLIMATE_SWING_VERTICAL;
+  } else {
+    this->swing_mode = climate::CLIMATE_SWING_OFF;
+  }
+  this->publish_state();
+}
+
+uint8_t GreeClimate::get_horizontal_swing() {
   switch (this->swing_mode) {
     case climate::CLIMATE_SWING_HORIZONTAL:
     case climate::CLIMATE_SWING_BOTH:
       return GREE_HDIR_SWING;
     default:
-      return GREE_HDIR_MANUAL;
+      return this->gree_horizontal_swing_;
   }
 }
 
-uint8_t GreeClimate::vertical_swing_() {
+uint8_t GreeClimate::get_vertical_swing() {
   switch (this->swing_mode) {
     case climate::CLIMATE_SWING_VERTICAL:
     case climate::CLIMATE_SWING_BOTH:
       return GREE_VDIR_SWING;
     default:
-      return GREE_VDIR_MANUAL;
+      return this->gree_vertical_swing_;
   }
 }
 
