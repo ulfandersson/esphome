@@ -6,8 +6,9 @@ namespace esphome::gree {
 
 // Values for GREE IR Controllers
 // Temperature
-static constexpr uint8_t GREE_TEMP_MIN = 16;  // Celsius
-static constexpr uint8_t GREE_TEMP_MAX = 30;  // Celsius
+static constexpr uint8_t GREE_TEMP_MIN = 16;     // Celsius
+static constexpr uint8_t GREE_TEMP_MAX = 30;     // Celsius
+static constexpr uint8_t GREE_LOW_TEMP_MIN = 8;  // Celsius
 
 // Modes
 static constexpr uint8_t GREE_MODE_AUTO = 0x00;
@@ -42,6 +43,8 @@ static constexpr uint32_t GREE_YAC_BIT_MARK = 650;
 // Timing specific to YAC1FB9
 static constexpr uint32_t GREE_YAC1FB9_HEADER_SPACE = 4500;
 static constexpr uint32_t GREE_YAC1FB9_MESSAGE_SPACE = 19980;
+
+static constexpr uint32_t GREE_INTER_BURST_SPACE = 30000;
 
 // State Frame size
 static constexpr uint8_t GREE_STATE_FRAME_SIZE = 8;
@@ -82,8 +85,14 @@ static constexpr uint8_t GREE_MODE_BIT_LIGHT = 0x20;
 static constexpr uint8_t GREE_MODE_BIT_HEALTH = 0x40;
 static constexpr uint8_t GREE_MODE_BIT_XFAN = 0x80;
 
+// Quiet bits store in remote_state[4] bits 6..7 for YAG1FB3
+static constexpr uint8_t GREE_QUIET_OFF = 0x00;
+static constexpr uint8_t GREE_QUIET_AUTO = 0x40;
+static constexpr uint8_t GREE_QUIET_ON = 0x80;
+static constexpr uint8_t GREE_QUIET_MASK = 0xC0;
+
 // Model codes
-enum Model : uint8_t { GREE_GENERIC, GREE_YAN, GREE_YAA, GREE_YAC, GREE_YAC1FB9, GREE_YX1FF, GREE_YAG };
+enum Model : uint8_t { GREE_GENERIC, GREE_YAN, GREE_YAA, GREE_YAC, GREE_YAC1FB9, GREE_YX1FF, GREE_YAG, GREE_YAG1FB3 };
 
 class GreeClimate final : public climate_ir::ClimateIR {
  public:
@@ -106,6 +115,7 @@ class GreeClimate final : public climate_ir::ClimateIR {
  protected:
   // Transmit via IR the state of this climate controller.
   void transmit_state() override;
+  climate::ClimateTraits traits() override;
 
   uint8_t calculate_checksum_(const uint8_t *remote_state) const;
 
@@ -123,7 +133,9 @@ class GreeClimate final : public climate_ir::ClimateIR {
 
   void sync_swing_mode();
 
+  // Combined mode bits for remote_state[2] (burst 1) / remote_state[3] (burst 2)
   uint8_t mode_bits_{GREE_MODE_BIT_LIGHT};  // The display light is on until a switch says otherwise
+  uint8_t quiet_bits_{GREE_QUIET_OFF};
 };
 
 }  // namespace esphome::gree

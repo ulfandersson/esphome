@@ -1,9 +1,47 @@
 #include "gree.h"
+#include <algorithm>
 #include "esphome/components/remote_base/remote_base.h"
 
 namespace esphome::gree {
 
 ESPHOME_LOG_TAG(TAG, "gree.climate");
+
+static uint8_t yag1fb3_fan_speed(climate::ClimateFanMode fan_mode) {
+  if (fan_mode == climate::CLIMATE_FAN_QUIET)
+    return 1;
+  if (fan_mode == climate::CLIMATE_FAN_LOW)
+    return 2;
+  if (fan_mode == climate::CLIMATE_FAN_MEDIUM)
+    return 3;
+  if (fan_mode == climate::CLIMATE_FAN_MIDDLE)
+    return 4;
+  if (fan_mode == climate::CLIMATE_FAN_HIGH)
+    return 5;
+  return 0;
+}
+
+static climate::ClimateFanMode yag1fb3_fan_mode(uint8_t step) {
+  if (step == 1)
+    return climate::CLIMATE_FAN_QUIET;
+  if (step == 2)
+    return climate::CLIMATE_FAN_LOW;
+  if (step == 3)
+    return climate::CLIMATE_FAN_MEDIUM;
+  if (step == 4)
+    return climate::CLIMATE_FAN_MIDDLE;
+  if (step == 5)
+    return climate::CLIMATE_FAN_HIGH;
+  return climate::CLIMATE_FAN_AUTO;
+}
+
+climate::ClimateTraits GreeClimate::traits() {
+  auto t = climate_ir::ClimateIR::traits();
+
+  if (this->model_ == GREE_YAG1FB3) {
+    t.set_supported_presets({climate::CLIMATE_PRESET_NONE, climate::CLIMATE_PRESET_ECO});
+  }
+  return t;
+}
 
 void GreeClimate::set_model(Model model) {
   if (model == GREE_YAN) {
@@ -15,6 +53,11 @@ void GreeClimate::set_model(Model model) {
     this->fan_modes_.insert(climate::CLIMATE_FAN_QUIET);   // YX1FF 4 speed
     this->presets_.insert(climate::CLIMATE_PRESET_NONE);   // YX1FF sleep mode
     this->presets_.insert(climate::CLIMATE_PRESET_SLEEP);  // YX1FF sleep mode
+  }
+  if (model == GREE_YAG1FB3) {
+    this->minimum_temperature_ = GREE_LOW_TEMP_MIN;
+    this->fan_modes_.insert(climate::CLIMATE_FAN_QUIET);
+    this->fan_modes_.insert(climate::CLIMATE_FAN_MIDDLE);
   }
 
   this->model_ = model;
@@ -36,6 +79,13 @@ void GreeClimate::transmit_state() {
   remote_state[0] = this->fan_speed_() | this->operation_mode_();
   remote_state[1] = this->temperature_();
 
+  if (model == GREE_YAG1FB3) {
+    // Replicate original remote behaviour - fan mode stuck at LOW when dehumidifying
+    if (this->mode == climate::CLIMATE_MODE_DRY) {
+      remote_state[0] = GREE_FAN_1 | this->operation_mode_();
+    }
+  }
+
   if (model == GREE_YX1FF || model == GREE_YAG) {
     remote_state[2] = 0x60;
   }
@@ -44,22 +94,27 @@ void GreeClimate::transmit_state() {
     remote_state[3] = 0x50;  // bits 4..7 always 0101
   }
 
-  if (model == GREE_YAN || model == GREE_YX1FF || model == GREE_YAG) {
+  if (model == GREE_YAN || model == GREE_YX1FF || model == GREE_YAG || model == GREE_YAG1FB3) {
     remote_state[4] = this->get_vertical_swing();
   }
 
-  if (model == GREE_YAG) {
+  if (model == GREE_YAG || model == GREE_YAG1FB3) {
     if (this->get_vertical_swing() == GREE_VDIR_SWING || this->get_horizontal_swing() == GREE_HDIR_SWING) {
       remote_state[0] |= (1 << 6);
     }
   }
 
-  if (model == GREE_YAC || model == GREE_YAG) {
+  if (model == GREE_YAC || model == GREE_YAG || model == GREE_YAG1FB3) {
     remote_state[4] |= (this->get_horizontal_swing() << 4);
   }
 
   if (model == GREE_YAG) {
     remote_state[5] = 0x40;
+  } else if (model == GREE_YAG1FB3) {
+    // Unknown
+    remote_state[5] = 0x80;
+    // WiFi on
+    remote_state[5] |= 0x40;
   }
 
   if (model == GREE_YAA || model == GREE_YAC || model == GREE_YAC1FB9) {
@@ -72,10 +127,10 @@ void GreeClimate::transmit_state() {
     }
   }
 
-  if (model == GREE_YAN || model == GREE_YAA || model == GREE_YAC || model == GREE_YAC1FB9) {
+  if (model == GREE_YAN || model == GREE_YAA || model == GREE_YAC || model == GREE_YAC1FB9 || model == GREE_YAG1FB3) {
     // Merge the mode bits into remote_state[2]
     // Clear the mode bits (bits 4-7) and OR in the current mode_bits_
-    remote_state[2] = (remote_state[2] & 0x0F) | this->mode_bits_;
+    remote_state[2] = (remote_state[2] & 0x0F) | (this->mode_bits_ & 0xF0);
   }
 
   if (model == GREE_YX1FF) {
@@ -94,12 +149,54 @@ void GreeClimate::transmit_state() {
   } else {
     remote_state[7] = this->calculate_checksum_(remote_state);
   }
+  if (model == GREE_YAG1FB3) {
+    if (this->preset.value() == climate::CLIMATE_PRESET_ECO && this->mode == climate::CLIMATE_MODE_COOL) {
+      remote_state[7] |= 0x04;
+    }
+  }
 
   auto transmit = this->transmitter_->transmit();
   auto *data = transmit.get_data();
   data->set_carrier_frequency(GREE_IR_FREQUENCY);
 
   this->encodeData_(data, remote_state);
+
+  if (model == GREE_YAG1FB3) {
+    data->space(GREE_INTER_BURST_SPACE);
+
+    // Burst 2 - index 0,1,2 remains unchanged
+    remote_state[3] = 0x70 | (this->mode_bits_ & 0x01);
+    remote_state[4] = this->quiet_bits_;
+    remote_state[5] = 0x00;
+
+    const uint8_t fan_value_b2 = (this->mode == climate::CLIMATE_MODE_DRY)
+                                     ? 1
+                                     : yag1fb3_fan_speed(this->fan_mode.value_or(climate::CLIMATE_FAN_AUTO));
+
+    remote_state[6] = (fan_value_b2 << 4);
+    remote_state[7] = this->calculate_checksum_(remote_state);
+    this->encodeData_(data, remote_state);
+
+    data->space(GREE_INTER_BURST_SPACE);
+
+    // Burst 3
+    remote_state[0] = 0x00;
+    remote_state[1] = 0x00;
+    int temp_int = static_cast<int>(this->target_temperature);
+    if (temp_int < GREE_TEMP_MIN) {
+      if (temp_int >= GREE_LOW_TEMP_MIN) {
+        remote_state[2] = 0x80 - ((GREE_TEMP_MIN - 1 - temp_int) << 4);
+      }
+    } else {
+      remote_state[2] = 0x00;
+    }
+    remote_state[3] = 0xA0;
+    remote_state[4] = 0x00;
+    remote_state[5] = 0x00;
+    remote_state[6] = 0x00;
+    remote_state[7] = 0xA0;
+    this->encodeData_(data, remote_state);
+  }
 
   data->space(0);
 
@@ -110,7 +207,7 @@ void GreeClimate::encodeData_(remote_base::RemoteTransmitData *data, uint8_t *re
   const Model model = this->model_;
 
   data->mark(GREE_HEADER_MARK);
-  if (model == GREE_YAC1FB9) {
+  if (model == GREE_YAC1FB9 || model == GREE_YAG1FB3) {
     data->space(GREE_YAC1FB9_HEADER_SPACE);
   } else {
     data->space(GREE_HEADER_SPACE);
@@ -132,7 +229,7 @@ void GreeClimate::encodeData_(remote_base::RemoteTransmitData *data, uint8_t *re
   data->space(GREE_ZERO_SPACE);
 
   data->mark(GREE_BIT_MARK);
-  if (model == GREE_YAC1FB9) {
+  if (model == GREE_YAC1FB9 || model == GREE_YAG1FB3) {
     data->space(GREE_YAC1FB9_MESSAGE_SPACE);
   } else {
     data->space(GREE_MESSAGE_SPACE);
@@ -178,6 +275,10 @@ uint8_t GreeClimate::operation_mode_() {
 }
 
 uint8_t GreeClimate::fan_speed_() {
+  if (this->model_ == GREE_YAG1FB3) {
+    return std::min<uint8_t>(yag1fb3_fan_speed(this->fan_mode.value_or(climate::CLIMATE_FAN_AUTO)), 3) << 4;
+  }
+
   // YX1FF has 4 fan speeds -- we treat low as quiet and turbo as high
   if (this->model_ == GREE_YX1FF) {
     switch (this->fan_mode.value_or(climate::CLIMATE_FAN_ON)) {
