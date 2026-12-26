@@ -103,6 +103,8 @@ class GreeClimate final : public climate_ir::ClimateIR {
                               {climate::CLIMATE_SWING_OFF, climate::CLIMATE_SWING_VERTICAL,
                                climate::CLIMATE_SWING_HORIZONTAL, climate::CLIMATE_SWING_BOTH}) {}
 
+  void setup() override;
+
   void set_model(Model model);
   void set_mode_bit(uint8_t bit_mask, bool enabled);
 
@@ -125,6 +127,12 @@ class GreeClimate final : public climate_ir::ClimateIR {
 
   void encodeData_(remote_base::RemoteTransmitData *data, uint8_t *remote_state);
 
+  uint8_t get_sensor_temp_();
+
+  void encodeIFeel_(remote_base::RemoteTransmitData *data, uint8_t temperature);
+
+  void send_ifeel_ping_(bool force);
+
   uint8_t operation_mode_();
   uint8_t fan_speed_();
   uint8_t temperature_();
@@ -140,6 +148,8 @@ class GreeClimate final : public climate_ir::ClimateIR {
   // Combined mode bits for remote_state[2] (burst 1) / remote_state[3] (burst 2)
   uint8_t mode_bits_{GREE_MODE_BIT_LIGHT};  // The display light is on until a switch says otherwise
   uint8_t quiet_bits_{GREE_QUIET_OFF};
+
+  uint8_t last_sent_temp_{0};
 
   uint32_t last_transmission_{0};
 };

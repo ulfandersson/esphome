@@ -6,6 +6,8 @@ namespace esphome::gree {
 
 ESPHOME_LOG_TAG(TAG, "gree.climate");
 
+static constexpr uint32_t IFEEL_INTERVAL_ID = 1;
+
 static uint8_t yag1fb3_fan_speed(climate::ClimateFanMode fan_mode) {
   if (fan_mode == climate::CLIMATE_FAN_QUIET)
     return 1;
@@ -41,6 +43,16 @@ climate::ClimateTraits GreeClimate::traits() {
     t.set_supported_presets({climate::CLIMATE_PRESET_NONE, climate::CLIMATE_PRESET_ECO});
   }
   return t;
+}
+
+void GreeClimate::setup() {
+  climate_ir::ClimateIR::setup();
+
+  if (this->sensor_ != nullptr) {
+    this->set_interval(IFEEL_INTERVAL_ID, 300000, [this]() { this->send_ifeel_ping_(true); });
+
+    this->sensor_->add_on_state_callback([this](float value) { this->send_ifeel_ping_(false); });
+  }
 }
 
 void GreeClimate::set_model(Model model) {
@@ -115,6 +127,10 @@ void GreeClimate::transmit_state() {
     remote_state[5] = 0x80;
     // WiFi on
     remote_state[5] |= 0x40;
+    if (this->sensor_ != nullptr) {
+      // iFeel on
+      remote_state[5] |= 0x04;
+    }
   }
 
   if (model == GREE_YAA || model == GREE_YAC || model == GREE_YAC1FB9) {
@@ -196,6 +212,14 @@ void GreeClimate::transmit_state() {
     remote_state[6] = 0x00;
     remote_state[7] = 0xA0;
     this->encodeData_(data, remote_state);
+
+    uint8_t temp_val = this->get_sensor_temp_();
+    if (temp_val > 0) {
+      // TODO actual delay before ifeel paket
+      data->space(GREE_INTER_BURST_SPACE);
+
+      this->encodeIFeel_(data, temp_val);
+    }
   }
 
   data->space(0);
@@ -385,6 +409,69 @@ uint8_t GreeClimate::preset_() {
   return GREE_PRESET_NONE;
 }
 
+uint8_t GreeClimate::get_sensor_temp_() {
+  if (this->sensor_ == nullptr || !this->sensor_->has_state()) {
+    return 0;
+  }
+
+  float current_temp = this->sensor_->get_state();
+  uint8_t temp_val = (uint8_t) roundf(current_temp);
+
+  uint8_t min_temp_val = this->model_ == GREE_YAG1FB3 ? GREE_LOW_TEMP_MIN : GREE_TEMP_MIN;
+  temp_val = clamp<uint8_t>(temp_val, min_temp_val, GREE_TEMP_MAX);
+
+  return temp_val;
+}
+
+void GreeClimate::send_ifeel_ping_(bool force) {
+  uint8_t temp_val = this->get_sensor_temp_();
+
+  if (temp_val == 0 || (!force && temp_val == this->last_sent_temp_)) {
+    return;
+  }
+
+  ESP_LOGI(TAG, "Sending iFeel temperature %i", temp_val);
+
+  this->last_sent_temp_ = temp_val;
+
+  auto transmit = this->transmitter_->transmit();
+  auto *data = transmit.get_data();
+  data->set_carrier_frequency(GREE_IR_FREQUENCY);
+
+  this->encodeIFeel_(data, temp_val);
+
+  transmit.perform();
+  this->last_transmission_ = millis();
+}
+
+void GreeClimate::encodeIFeel_(remote_base::RemoteTransmitData *data, uint8_t temperature) {
+  data->reserve(35);
+
+  data->mark(GREE_YAC_HEADER_MARK);
+  data->space(GREE_YAC_HEADER_SPACE);
+
+  for (int i = 0; i < 8; i++) {
+    data->mark(GREE_YAC_BIT_MARK);
+    if ((temperature >> i) & 1) {
+      data->space(GREE_ONE_SPACE);
+    } else {
+      data->space(GREE_ZERO_SPACE);
+    }
+  }
+
+  uint8_t sig = 0xA5;
+  for (int i = 0; i < 8; i++) {
+    data->mark(GREE_YAC_BIT_MARK);
+    if ((sig >> i) & 1) {
+      data->space(GREE_ONE_SPACE);
+    } else {
+      data->space(GREE_ZERO_SPACE);
+    }
+  }
+
+  data->mark(GREE_YAC_BIT_MARK);
+}
+
 bool GreeClimate::on_receive(remote_base::RemoteReceiveData data) {
   uint32_t now = millis();
   if (now - this->last_transmission_ < 700) {
@@ -508,6 +595,53 @@ bool GreeClimate::on_receive(remote_base::RemoteReceiveData data) {
     }
 
     return true;
+  }
+
+  // ==========================================================================
+  // PATH 2: SEARCH FOR ONLY IFEEL PING (16 bits: Temp + Signature 0xA5)
+  // ==========================================================================
+  if (data.expect_item(GREE_YAC_HEADER_MARK, GREE_YAC_HEADER_SPACE)) {
+    ESP_LOGD(TAG, "iFeel Header detected! Starting ping decoding...");
+
+    uint8_t temp_val = 0;
+    uint8_t signature = 0;
+
+    // 1. Read Byte 1 (Temperature, LSB-first)
+    for (int bit_idx = 0; bit_idx < 8; bit_idx++) {
+      if (!data.expect_mark(GREE_YAC_BIT_MARK))
+        return false;
+      if (data.expect_space(GREE_ONE_SPACE)) {
+        temp_val |= (1 << bit_idx);
+      } else if (!data.expect_space(GREE_ZERO_SPACE)) {
+        return false;
+      }
+    }
+
+    // 2. Read Byte 2 (Signature)
+    for (int bit_idx = 0; bit_idx < 8; bit_idx++) {
+      if (!data.expect_mark(GREE_YAC_BIT_MARK))
+        return false;
+      if (data.expect_space(GREE_ONE_SPACE)) {
+        signature |= (1 << bit_idx);
+      } else if (!data.expect_space(GREE_ZERO_SPACE)) {
+        return false;
+      }
+    }
+
+    // 3. Verify trailing pulse
+    if (!data.expect_mark(GREE_YAC_BIT_MARK)) {
+      return false;
+    }
+
+    // 4. Verify signature
+    if (signature != 0xA5) {
+      ESP_LOGW(TAG, "iFeel decoding failed: Incorrect signature (0x%02X instead of 0xA5)", signature);
+      return false;
+    }
+
+    ESP_LOGI(TAG, "iFeel temperature reported from remote: %d°C", temp_val);
+
+    return false;
   }
 
   // If the signal did not match any of our templates
