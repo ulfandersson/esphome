@@ -117,6 +117,10 @@ class GreeClimate final : public climate_ir::ClimateIR {
   void transmit_state() override;
   climate::ClimateTraits traits() override;
 
+  bool on_receive(remote_base::RemoteReceiveData data) override;
+
+  void import_state_(uint8_t *remote_state);
+
   uint8_t calculate_checksum_(const uint8_t *remote_state) const;
 
   void encodeData_(remote_base::RemoteTransmitData *data, uint8_t *remote_state);
@@ -136,6 +140,8 @@ class GreeClimate final : public climate_ir::ClimateIR {
   // Combined mode bits for remote_state[2] (burst 1) / remote_state[3] (burst 2)
   uint8_t mode_bits_{GREE_MODE_BIT_LIGHT};  // The display light is on until a switch says otherwise
   uint8_t quiet_bits_{GREE_QUIET_OFF};
+
+  uint32_t last_transmission_{0};
 };
 
 }  // namespace esphome::gree

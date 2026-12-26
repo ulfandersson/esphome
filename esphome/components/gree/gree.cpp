@@ -201,6 +201,7 @@ void GreeClimate::transmit_state() {
   data->space(0);
 
   transmit.perform();
+  this->last_transmission_ = millis();
 }
 
 void GreeClimate::encodeData_(remote_base::RemoteTransmitData *data, uint8_t *remote_state) {
@@ -382,6 +383,187 @@ uint8_t GreeClimate::preset_() {
   }
 
   return GREE_PRESET_NONE;
+}
+
+bool GreeClimate::on_receive(remote_base::RemoteReceiveData data) {
+  uint32_t now = millis();
+  if (now - this->last_transmission_ < 700) {
+    // Most likely our own transmission picked up by the receiver - ignore
+    return false;
+  }
+
+  // ==========================================================================
+  // PATH 1: SEARCH FOR STANDARD GREE COMMAND (67 bits divided across two blocks)
+  // ==========================================================================
+  if (data.expect_item(GREE_HEADER_MARK, GREE_HEADER_SPACE) ||
+      data.expect_item(GREE_HEADER_MARK, GREE_YAC1FB9_HEADER_SPACE)) {
+    ESP_LOGV(TAG, "Gree Header detected! Starting climate command decoding...");
+
+    uint8_t remote_state[8] = {0};
+
+    // 1. Read the first 4 bytes (remote_state[0] to [3])
+    for (int byte_idx = 0; byte_idx < 4; byte_idx++) {
+      for (int bit_idx = 0; bit_idx < 8; bit_idx++) {
+        if (!data.expect_mark(GREE_BIT_MARK)) {
+          ESP_LOGW(TAG, "Decoding error: Missed expected data mark at byte %d, bit %d", byte_idx, bit_idx);
+          return false;
+        }
+        if (data.expect_space(GREE_ONE_SPACE)) {
+          remote_state[byte_idx] |= (1 << bit_idx);  // Set the bit to 1 (LSB-first)
+        } else if (!data.expect_space(GREE_ZERO_SPACE)) {
+          ESP_LOGW(TAG, "Decoding error: Invalid space length at byte %d, bit %d", byte_idx, bit_idx);
+          return false;
+        }
+      }
+    }
+
+    // 2. Read the 3 static bits (should logically be 0, 1, 0)
+    if (!data.expect_item(GREE_BIT_MARK, GREE_ZERO_SPACE) ||  // Bit 1 (0)
+        !data.expect_item(GREE_BIT_MARK, GREE_ONE_SPACE) ||   // Bit 2 (1)
+        !data.expect_item(GREE_BIT_MARK, GREE_ZERO_SPACE)) {  // Bit 3 (0)
+      ESP_LOGW(TAG, "Decoding error: Static bits (0, 1, 0) did not match");
+      return false;
+    }
+
+    // 3. Expect the long pause in the middle of the signal (~20ms)
+    if (!data.expect_mark(GREE_BIT_MARK)) {
+      ESP_LOGW(TAG, "Decoding error: Missed trailing mark before the message space");
+      return false;
+    }
+    if (!data.expect_space(GREE_MESSAGE_SPACE) && !data.expect_space(GREE_YAC1FB9_MESSAGE_SPACE)) {
+      ESP_LOGW(TAG, "Decoding error: Did not find the expected 20ms space between data blocks");
+      return false;
+    }
+
+    // 4. Read the last 4 bytes (remote_state[4] to [7])
+    for (int byte_idx = 4; byte_idx < 8; byte_idx++) {
+      for (int bit_idx = 0; bit_idx < 8; bit_idx++) {
+        if (!data.expect_mark(GREE_BIT_MARK)) {
+          ESP_LOGW(TAG, "Decoding error: Missed data mark in second block, byte %d, bit %d", byte_idx, bit_idx);
+          return false;
+        }
+        if (data.expect_space(GREE_ONE_SPACE)) {
+          remote_state[byte_idx] |= (1 << bit_idx);  // Set the bit to 1
+        } else if (!data.expect_space(GREE_ZERO_SPACE)) {
+          ESP_LOGW(TAG, "Decoding error: Invalid space length in second block, byte %d, bit %d", byte_idx, bit_idx);
+          return false;
+        }
+      }
+    }
+
+    // 5. Verify the trailing stop pulse
+    if (!data.expect_mark(GREE_BIT_MARK)) {
+      ESP_LOGW(TAG, "Decoding error: Missing trailing stop pulse for the command");
+      return false;
+    }
+
+    // 6. Verify the checksum
+    uint8_t calculated_checksum = this->calculate_checksum_(remote_state);
+    uint8_t received_checksum = remote_state[7] & 0xF0;
+
+    ESP_LOGD(TAG, "remote state 0: 0x%01X, 1: 0x%01X, 2: 0x%01X, 3: 0x%01X, 4: 0x%01X, 5: 0x%01X, 6: 0x%01X, 7: 0x%01X",
+             remote_state[0], remote_state[1], remote_state[2], remote_state[3], remote_state[4], remote_state[5],
+             remote_state[6], remote_state[7]);
+
+    if (calculated_checksum != received_checksum) {
+      ESP_LOGW(TAG, "Checksum error! Calculated: 0x%01X, Received: 0x%01X. Rejecting command.", calculated_checksum,
+               received_checksum);
+      return false;
+    }
+
+    if (this->model_ != GREE_YAG1FB3) {
+      // TODO: Code below is only verified against YAG1FB3
+      return false;
+    }
+
+    if ((remote_state[3] & 0xF0) == 0x70) {
+      ESP_LOGV(TAG, "Burst 2/3");
+      this->mode_bits_ = (this->mode_bits_ & 0xF0) | (remote_state[3] & 0x0F);
+      this->quiet_bits_ = remote_state[4];
+
+      uint8_t fan_step = (remote_state[6] & 0xF0) >> 4;
+      if (fan_step <= 5) {
+        this->fan_mode = yag1fb3_fan_mode(fan_step);
+      }
+
+      ESP_LOGI(TAG, " - Mode bits: %d, Quiet bits: %d, Fan: %d", static_cast<int>(this->mode_bits_),
+               static_cast<int>(this->quiet_bits_), static_cast<int>(fan_step));
+
+    } else if (remote_state[3] == 0xA0) {
+      ESP_LOGV(TAG, "Burst 3/3");
+      if (remote_state[7] == 0xA0) {
+        uint8_t low_temp = (remote_state[2] & 0xF0) >> 4;
+        if (low_temp >= 1 && low_temp <= GREE_TEMP_MIN - GREE_LOW_TEMP_MIN) {
+          this->target_temperature = GREE_LOW_TEMP_MIN - 1 + low_temp;
+
+          ESP_LOGI(TAG, " - Low temp: %.1fC", this->target_temperature);
+        }
+      }
+
+      this->publish_state();
+    } else {
+      ESP_LOGV(TAG, "Burst 1/3");
+      this->mode_bits_ = remote_state[2] & 0xF0;
+      this->import_state_(remote_state);
+    }
+
+    return true;
+  }
+
+  // If the signal did not match any of our templates
+  return false;
+}
+
+void GreeClimate::import_state_(uint8_t *remote_state) {
+  bool is_on = (remote_state[0] & GREE_MODE_ON) != 0;
+
+  if (!is_on) {
+    this->mode = climate::CLIMATE_MODE_OFF;
+  } else {
+    switch (remote_state[0] & 0x07) {
+      case GREE_MODE_AUTO:
+        this->mode = climate::CLIMATE_MODE_HEAT_COOL;
+        break;
+      case GREE_MODE_COOL:
+        this->mode = climate::CLIMATE_MODE_COOL;
+        break;
+      case GREE_MODE_DRY:
+        this->mode = climate::CLIMATE_MODE_DRY;
+        break;
+      case GREE_MODE_FAN:
+        this->mode = climate::CLIMATE_MODE_FAN_ONLY;
+        break;
+      case GREE_MODE_HEAT:
+        this->mode = climate::CLIMATE_MODE_HEAT;
+        break;
+      default:
+        this->mode = climate::CLIMATE_MODE_HEAT_COOL;
+        break;
+    }
+  }
+
+  if (this->mode == climate::CLIMATE_MODE_COOL) {
+    bool se_mode = (remote_state[7] & 0x04) != 0;
+    if (se_mode) {
+      this->preset = climate::CLIMATE_PRESET_ECO;
+    } else {
+      this->preset = climate::CLIMATE_PRESET_NONE;
+    }
+  }
+
+  uint8_t temp_bits = remote_state[1] & 0x0F;
+  this->target_temperature = temp_bits + GREE_TEMP_MIN;
+
+  this->fan_mode = yag1fb3_fan_mode((remote_state[0] & 0x30) >> 4);
+
+  this->gree_vertical_swing_ = (remote_state[4] >> 0) & 0x0F;
+  this->gree_horizontal_swing_ = (remote_state[4] >> 4) & 0x0F;
+  this->sync_swing_mode();
+
+  ESP_LOGI(TAG, "Imported state - Mode: %d, Temp: %.1fC, Fan: %d, V Swing: %d, H Swing: %d",
+           static_cast<int>(this->mode), this->target_temperature,
+           static_cast<int>(this->fan_mode.value_or(climate::CLIMATE_FAN_AUTO)),
+           static_cast<int>(this->gree_vertical_swing_), static_cast<int>(this->gree_horizontal_swing_));
 }
 
 }  // namespace esphome::gree
