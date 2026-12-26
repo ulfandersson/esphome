@@ -102,7 +102,6 @@ class GreeClimate final : public climate_ir::ClimateIR {
                                climate::CLIMATE_FAN_HIGH},
                               {climate::CLIMATE_SWING_OFF, climate::CLIMATE_SWING_VERTICAL,
                                climate::CLIMATE_SWING_HORIZONTAL, climate::CLIMATE_SWING_BOTH}) {}
-
   void setup() override;
 
   void set_model(Model model);
@@ -114,6 +113,8 @@ class GreeClimate final : public climate_ir::ClimateIR {
 
   uint8_t get_horizontal_swing();
   uint8_t get_vertical_swing();
+
+  void set_transmit_debounce(bool debounce) { this->transmit_debounce_ = debounce; }
 
  protected:
   // Transmit via IR the state of this climate controller.
@@ -140,6 +141,10 @@ class GreeClimate final : public climate_ir::ClimateIR {
   uint8_t preset_();
 
   Model model_{};
+
+  bool transmit_debounce_{false};
+
+  void do_transmit_state();
 
   uint8_t gree_vertical_swing_{0};
   uint8_t gree_horizontal_swing_{0};

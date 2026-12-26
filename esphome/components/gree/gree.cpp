@@ -6,6 +6,7 @@ namespace esphome::gree {
 
 ESPHOME_LOG_TAG(TAG, "gree.climate");
 
+static constexpr uint32_t TRANSMIT_TIMEOUT_ID = 0;
 static constexpr uint32_t IFEEL_INTERVAL_ID = 1;
 
 static uint8_t yag1fb3_fan_speed(climate::ClimateFanMode fan_mode) {
@@ -87,6 +88,17 @@ void GreeClimate::set_mode_bit(uint8_t bit_mask, bool enabled) {
 uint8_t GreeClimate::get_mode_bits() { return this->mode_bits_; }
 
 void GreeClimate::transmit_state() {
+  if (this->transmit_debounce_) {
+    ESP_LOGV(TAG, "Debouncing transmit of state");
+    this->set_timeout(TRANSMIT_TIMEOUT_ID, 100, [this]() { this->do_transmit_state(); });
+  } else {
+    this->do_transmit_state();
+  }
+}
+
+void GreeClimate::do_transmit_state() {
+  ESP_LOGV(TAG, "Transmitting state");
+
   uint8_t remote_state[8] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x00, 0x00};
   const Model model = this->model_;
 
