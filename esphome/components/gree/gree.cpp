@@ -166,7 +166,7 @@ void GreeClimate::do_transmit_state() {
     data->space(GREE_INTER_BURST_SPACE);
 
     // Burst 2 - index 0,1,2 remains unchanged
-    remote_state[3] = 0x70 & (this->mode_bits_ & 0x01);
+    remote_state[3] = 0x70 | (this->mode_bits_ & 0x01);
     remote_state[4] = this->quiet_bits_;
     remote_state[5] = 0x00;
 
